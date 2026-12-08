@@ -2,6 +2,9 @@ import streamlit as st
 import pandas as pd
 from PIL import Image
 from pathlib import Path
+import torch
+import torchvision.transforms as transforms
+from torchvision import models
 
 # ============================================================
 # AGROVISION
@@ -108,23 +111,26 @@ with st.sidebar:
 
     st.divider()
 
-    st.markdown("### System")
+    app_dir = Path(__file__).resolve().parent
+    model_path = app_dir / "best.pt"
+    classifier_path = app_dir / "balanced_aug_experiment.pth"
 
-    st.success("✓ AI Model Loaded")
+    st.markdown("### System")
+    if classifier_path.exists():
+        st.success("✓ ResNet50 checkpoint found")
+    else:
+        st.warning("ResNet50 checkpoint missing")
 
     st.divider()
 
-    st.markdown("### Model")
-
-    st.caption("YOLO object detection")
-
-    model_path = Path(__file__).resolve().parent / "best.pt"
+    st.markdown("### Models")
+    st.caption("ResNet50: leaf disease classification")
+    st.caption("YOLO: object detection (optional best.pt)")
 
     if model_path.exists():
         st.code("best.pt")
     else:
-        st.warning("Model file not found")
-        st.caption("Demo detection mode will be used.")
+        st.info("best.pt not present — YOLO detection will be skipped.")
 
     st.divider()
 
@@ -147,7 +153,7 @@ st.markdown(
 )
 
 st.markdown(
-    '<div class="status-box">🟢 AI SYSTEM ONLINE</div>',
+    '<div class="status-box">🌱 AGROVISION PROTOTYPE</div>',
     unsafe_allow_html=True
 )
 
@@ -231,6 +237,57 @@ else:
             image,
             use_container_width=True
         )
+
+    # ========================================================
+    # RESNET50 DISEASE CLASSIFICATION
+    # ========================================================
+
+    st.markdown("## 🌿 ResNet50 Disease Classification")
+    if classifier_path.exists():
+        try:
+            @st.cache_resource(show_spinner="Loading AgroVision ResNet50 classifier...")
+            def load_resnet_classifier(checkpoint_file):
+                checkpoint = torch.load(checkpoint_file, map_location="cpu", weights_only=True)
+                class_names = checkpoint["classes"]
+                net = models.resnet50(weights=None)
+                net.fc = torch.nn.Linear(net.fc.in_features, len(class_names))
+                net.load_state_dict(checkpoint["model_state_dict"])
+                net.eval()
+                return net, class_names, float(checkpoint.get("best_val_accuracy", 0.0))
+
+            classifier, classifier_classes, val_accuracy = load_resnet_classifier(str(classifier_path))
+            preprocess = transforms.Compose([
+                transforms.Resize((224, 224)),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                                   std=[0.229, 0.224, 0.225]),
+            ])
+            input_tensor = preprocess(image.convert("RGB")).unsqueeze(0)
+            with torch.inference_mode():
+                logits = classifier(input_tensor)
+                scores = torch.softmax(logits, dim=1)[0]
+                top_scores, top_indices = torch.topk(scores, k=min(3, len(classifier_classes)))
+
+            predicted_class = classifier_classes[int(top_indices[0])]
+            model_score = float(top_scores[0])
+            score_col1, score_col2 = st.columns(2)
+            with score_col1:
+                st.metric("Top predicted class", predicted_class.replace("_", " ").title())
+            with score_col2:
+                st.metric("Model score", f"{model_score * 100:.1f}%")
+
+            st.markdown("**Top 3 model outputs**")
+            top_df = pd.DataFrame({
+                "Class": [classifier_classes[int(i)].replace("_", " ").title() for i in top_indices],
+                "Score": [f"{float(s) * 100:.1f}%" for s in top_scores],
+            })
+            st.dataframe(top_df, use_container_width=True, hide_index=True)
+            st.caption(f"Checkpoint validation accuracy recorded during training: {val_accuracy:.2f}%. This is a PlantDoc validation result, not field accuracy.")
+            st.warning("Prototype result only: scores are not calibrated probabilities. Verify disease identification with an agronomist before treatment.")
+        except Exception as e:
+            st.error(f"ResNet50 classifier could not load/run: {e}")
+    else:
+        st.warning("Classifier checkpoint not found. Place balanced_aug_experiment.pth beside app.py to enable this section.")
 
     # ========================================================
     # YOLO MODEL
