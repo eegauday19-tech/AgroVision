@@ -7,618 +7,268 @@ import torchvision.transforms as transforms
 from torchvision import models
 
 # ============================================================
-# AGROVISION
-# AI-POWERED PRECISION CROP PROTECTION
+# AGROVISION — AI-POWERED PRECISION CROP PROTECTION
+# Dual-model prototype: YOLO detection + ResNet50 classification
 # ============================================================
 
 st.set_page_config(
     page_title="AgroVision",
     page_icon="🌱",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-# ============================================================
-# SIMPLE CSS
-# ============================================================
+APP_DIR = Path(__file__).resolve().parent
+YOLO_PATH = APP_DIR / "best.pt"
+RESNET_PATH = APP_DIR / "balanced_aug_experiment.pth"
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 st.markdown("""
 <style>
-
-.main {
-    background-color: #f7faf8;
-}
-
-.block-container {
-    padding-top: 2rem;
-    padding-bottom: 3rem;
-}
-
-.agro-title {
-    font-size: 42px;
-    font-weight: 800;
-    color: #064e3b;
-}
-
-.agro-subtitle {
-    font-size: 20px;
-    color: #475569;
-}
-
+.main { background-color: #f7faf8; }
+.block-container { padding-top: 2rem; padding-bottom: 3rem; }
 .status-box {
-    background: #dcfce7;
-    color: #166534;
-    padding: 12px 18px;
-    border-radius: 10px;
-    font-weight: 700;
-    margin-top: 15px;
+    background: #dcfce7; color: #166534; padding: 12px 18px;
+    border-radius: 10px; font-weight: 700; margin-top: 15px;
 }
-
-.section-title {
-    color: #064e3b;
-    font-size: 27px;
-    font-weight: 750;
-    margin-top: 30px;
-}
-
 .info-box {
-    background: #e0f2fe;
-    padding: 15px;
-    border-radius: 10px;
-    color: #075985;
+    background: #e0f2fe; padding: 15px; border-radius: 10px; color: #075985;
 }
-
 .result-box {
-    background: white;
-    border: 1px solid #dbe4df;
-    border-radius: 12px;
-    padding: 20px;
-    box-shadow: 0px 3px 12px rgba(0,0,0,0.05);
+    background: white; border: 1px solid #dbe4df; border-radius: 12px;
+    padding: 20px; box-shadow: 0px 3px 12px rgba(0,0,0,0.05);
 }
-
-.success-box {
-    background: #dcfce7;
-    border-radius: 10px;
-    padding: 15px;
-    color: #166534;
-    font-weight: 700;
-}
-
-.warning-box {
-    background: #fef3c7;
-    border-radius: 10px;
-    padding: 15px;
-    color: #92400e;
-}
-
-.footer {
-    text-align: center;
-    color: #64748b;
-    padding: 30px;
-}
-
+.footer { text-align: center; color: #64748b; padding: 30px; }
 </style>
 """, unsafe_allow_html=True)
 
 
-# ============================================================
-# SIDEBAR
-# ============================================================
+@st.cache_resource(show_spinner="Loading YOLO disease detector...")
+def load_yolo(model_file):
+    from ultralytics import YOLO
+    return YOLO(model_file)
 
+
+@st.cache_resource(show_spinner="Loading ResNet50 classifier...")
+def load_resnet(checkpoint_file):
+    checkpoint = torch.load(checkpoint_file, map_location="cpu", weights_only=True)
+    class_names = checkpoint["classes"]
+    net = models.resnet50(weights=None)
+    net.fc = torch.nn.Linear(net.fc.in_features, len(class_names))
+    net.load_state_dict(checkpoint["model_state_dict"])
+    net.to(DEVICE)
+    net.eval()
+    recorded_val_accuracy = float(checkpoint.get("best_val_accuracy", 0.0))
+    return net, class_names, recorded_val_accuracy
+
+
+# Sidebar/status
 with st.sidebar:
-
     st.markdown("## 🌱 AgroVision")
-
     st.divider()
-
-    app_dir = Path(__file__).resolve().parent
-    model_path = app_dir / "best.pt"
-    classifier_path = app_dir / "balanced_aug_experiment.pth"
-
-    st.markdown("### System")
-    if classifier_path.exists():
-        st.success("✓ ResNet50 checkpoint found")
-    else:
-        st.warning("ResNet50 checkpoint missing")
-
+    st.markdown("### Model availability")
+    st.write("YOLO detector:", "✅ Found" if YOLO_PATH.exists() else "⚠️ Missing")
+    st.write("ResNet50 classifier:", "✅ Found" if RESNET_PATH.exists() else "⚠️ Missing")
+    st.caption("YOLO localizes possible disease regions. ResNet50 predicts a whole-image class.")
     st.divider()
+    st.markdown("### Prototype limits")
+    st.info("GPS coordinates and precision-spray actions are simulated. No drone or sprayer is controlled.")
+    st.caption(f"Inference device: {DEVICE}")
 
-    st.markdown("### Models")
-    st.caption("ResNet50: leaf disease classification")
-    st.caption("YOLO: object detection (optional best.pt)")
-
-    if model_path.exists():
-        st.code("best.pt")
-    else:
-        st.info("best.pt not present — YOLO detection will be skipped.")
-
-    st.divider()
-
-    st.markdown("### Prototype")
-
-    st.info(
-        "GPS coordinates and precision spray "
-        "actions are simulated for demonstration."
-    )
-
-
-# ============================================================
-# HEADER
-# ============================================================
-
+# Header
 st.markdown("# 🌱 AgroVision")
-
+st.markdown("### AI-Powered Precision Crop Protection")
 st.markdown(
-    "### AI-Powered Precision Crop Protection"
+    '<div class="status-box">🌱 AGROVISION DUAL-MODEL PROTOTYPE</div>',
+    unsafe_allow_html=True,
 )
-
-st.markdown(
-    '<div class="status-box">🌱 AGROVISION PROTOTYPE</div>',
-    unsafe_allow_html=True
-)
-
 st.write("")
 
-
-# ============================================================
-# INTRODUCTION
-# ============================================================
-
 st.markdown("## 🎯 How AgroVision Works")
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
+c1, c2, c3 = st.columns(3)
+with c1:
     st.markdown("### 🔍 DETECT")
-    st.write(
-        "AI analyzes the crop image and identifies "
-        "possible disease-affected regions."
-    )
-
-with col2:
-    st.markdown("### 📍 LOCATE")
-    st.write(
-        "Detected regions are associated with GPS "
-        "target zones for precision treatment."
-    )
-
-with col3:
-    st.markdown("### 🚁 ACT")
-    st.write(
-        "The drone can target affected areas instead "
-        "of spraying the entire field."
-    )
-
-
-# ============================================================
-# IMAGE UPLOAD
-# ============================================================
+    st.write("YOLO locates candidate disease regions in the uploaded image.")
+with c2:
+    st.markdown("### 🧠 CLASSIFY")
+    st.write("ResNet50 gives an image-level tomato-leaf class prediction.")
+with c3:
+    st.markdown("### 📍 PLAN")
+    st.write("The prototype displays a demo target zone; GPS and spray action are not live.")
 
 st.markdown("## 📷 Crop Image Analysis")
-
-st.write(
-    "Upload a tomato leaf image to detect possible crop diseases."
-)
-
-uploaded_file = st.file_uploader(
-    "Upload tomato leaf image",
-    type=["jpg", "jpeg", "png"]
-)
-
-
-# ============================================================
-# NO IMAGE
-# ============================================================
+st.write("Upload a tomato leaf image. Results are prototype predictions and should not be treated as a confirmed diagnosis.")
+uploaded_file = st.file_uploader("Upload tomato leaf image", type=["jpg", "jpeg", "png"])
 
 if uploaded_file is None:
-
-    st.info(
-        "👆 Upload a tomato leaf image above to start AI detection."
-    )
-
-
-# ============================================================
-# IMAGE PROCESSING
-# ============================================================
-
+    st.info("👆 Upload a tomato leaf image above to run both available models.")
 else:
+    try:
+        image = Image.open(uploaded_file).convert("RGB")
+    except Exception as exc:
+        st.error(f"Could not read the uploaded image: {exc}")
+        st.stop()
 
-    image = Image.open(uploaded_file)
+    st.markdown("## 🖼️ Input")
+    st.image(image, caption="Uploaded tomato leaf image", use_container_width=True)
 
-    st.markdown("## 🖼️ Image Analysis")
+    yolo_detections = []
+    yolo_annotated = None
+    yolo_error = None
+    resnet_result = None
+    resnet_error = None
 
-    col1, col2 = st.columns(2)
-
-    with col1:
-
-        st.markdown("### Input Image")
-
-        st.image(
-            image,
-            use_container_width=True
-        )
-
-    # ========================================================
-    # RESNET50 DISEASE CLASSIFICATION
-    # ========================================================
-
-    st.markdown("## 🌿 ResNet50 Disease Classification")
-    if classifier_path.exists():
+    # YOLO object detection
+    if YOLO_PATH.exists():
         try:
-            @st.cache_resource(show_spinner="Loading AgroVision ResNet50 classifier...")
-            def load_resnet_classifier(checkpoint_file):
-                checkpoint = torch.load(checkpoint_file, map_location="cpu", weights_only=True)
-                class_names = checkpoint["classes"]
-                net = models.resnet50(weights=None)
-                net.fc = torch.nn.Linear(net.fc.in_features, len(class_names))
-                net.load_state_dict(checkpoint["model_state_dict"])
-                net.eval()
-                return net, class_names, float(checkpoint.get("best_val_accuracy", 0.0))
+            detector = load_yolo(str(YOLO_PATH))
+            prediction = detector.predict(source=image, conf=0.25, verbose=False)[0]
+            plotted_bgr = prediction.plot()
+            yolo_annotated = Image.fromarray(plotted_bgr[:, :, ::-1].copy())
 
-            classifier, classifier_classes, val_accuracy = load_resnet_classifier(str(classifier_path))
+            if prediction.boxes is not None:
+                for box in prediction.boxes:
+                    class_id = int(box.cls[0].item())
+                    confidence = float(box.conf[0].item())
+                    class_name = prediction.names[class_id]
+                    xyxy = [round(float(v), 1) for v in box.xyxy[0].tolist()]
+                    yolo_detections.append({
+                        "Disease / class": class_name,
+                        "Confidence": confidence,
+                        "Box (x1,y1,x2,y2)": str(xyxy),
+                    })
+        except Exception as exc:
+            yolo_error = str(exc)
+    else:
+        st.warning("YOLO checkpoint not found. Put best.pt in the same folder as app.py.")
+
+    # ResNet50 whole-image classification
+    if RESNET_PATH.exists():
+        try:
+            classifier, class_names, val_accuracy = load_resnet(str(RESNET_PATH))
             preprocess = transforms.Compose([
                 transforms.Resize((224, 224)),
                 transforms.ToTensor(),
-                transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                                   std=[0.229, 0.224, 0.225]),
+                transforms.Normalize(
+                    mean=[0.485, 0.456, 0.406],
+                    std=[0.229, 0.224, 0.225],
+                ),
             ])
-            input_tensor = preprocess(image.convert("RGB")).unsqueeze(0)
+            tensor = preprocess(image).unsqueeze(0).to(DEVICE)
             with torch.inference_mode():
-                logits = classifier(input_tensor)
+                logits = classifier(tensor)
                 scores = torch.softmax(logits, dim=1)[0]
-                top_scores, top_indices = torch.topk(scores, k=min(3, len(classifier_classes)))
-
-            predicted_class = classifier_classes[int(top_indices[0])]
-            model_score = float(top_scores[0])
-            score_col1, score_col2 = st.columns(2)
-            with score_col1:
-                st.metric("Top predicted class", predicted_class.replace("_", " ").title())
-            with score_col2:
-                st.metric("Model score", f"{model_score * 100:.1f}%")
-
-            st.markdown("**Top 3 model outputs**")
-            top_df = pd.DataFrame({
-                "Class": [classifier_classes[int(i)].replace("_", " ").title() for i in top_indices],
-                "Score": [f"{float(s) * 100:.1f}%" for s in top_scores],
-            })
-            st.dataframe(top_df, use_container_width=True, hide_index=True)
-            st.caption(f"Checkpoint validation accuracy recorded during training: {val_accuracy:.2f}%. This is a PlantDoc validation result, not field accuracy.")
-            st.warning("Prototype result only: scores are not calibrated probabilities. Verify disease identification with an agronomist before treatment.")
-        except Exception as e:
-            st.error(f"ResNet50 classifier could not load/run: {e}")
+                k = min(3, len(class_names))
+                top_scores, top_indices = torch.topk(scores, k=k)
+            resnet_result = {
+                "top_class": class_names[int(top_indices[0])],
+                "top_score": float(top_scores[0]),
+                "table": pd.DataFrame({
+                    "Class": [str(class_names[int(i)]).replace("_", " ").title() for i in top_indices],
+                    "Score (uncalibrated)": [f"{float(s) * 100:.1f}%" for s in top_scores],
+                }),
+                "val_accuracy": val_accuracy,
+            }
+        except Exception as exc:
+            resnet_error = str(exc)
     else:
-        st.warning("Classifier checkpoint not found. Place balanced_aug_experiment.pth beside app.py to enable this section.")
+        st.warning("ResNet checkpoint missing. Put balanced_aug_experiment.pth beside app.py.")
 
-    # ========================================================
-    # YOLO MODEL
-    # ========================================================
-
-    detections = []
-
-    try:
-
-        from ultralytics import YOLO
-
-        if model_path.exists():
-
-            model = YOLO(str(model_path))
-
-            results = model.predict(
-                source=image,
-                conf=0.05,
-                verbose=False
-            )
-
-            result = results[0]
-
-            annotated_image = result.plot()
-
-            names = result.names
-
-            for box in result.boxes:
-
-                confidence = float(box.conf[0])
-
-                class_id = int(box.cls[0])
-
-                class_name = names[class_id]
-
-                detections.append(
-                    {
-                        "name": class_name,
-                        "confidence": confidence
-                    }
-                )
-
+    # Side-by-side model panels
+    st.markdown("## 🤖 Dual-model results")
+    left, right = st.columns(2)
+    with left:
+        st.markdown("### YOLO — Detection")
+        if yolo_error:
+            st.error(f"YOLO could not run: {yolo_error}")
+        elif yolo_annotated is not None:
+            st.image(yolo_annotated, caption="YOLO bounding-box output", use_container_width=True)
+            if yolo_detections:
+                df_yolo = pd.DataFrame(yolo_detections)
+                df_yolo["Confidence"] = df_yolo["Confidence"].map(lambda x: f"{x*100:.1f}%")
+                st.dataframe(df_yolo, use_container_width=True, hide_index=True)
+                st.success(f"{len(yolo_detections)} detection(s) returned.")
+            else:
+                st.warning("YOLO returned no boxes at confidence threshold 0.25.")
         else:
+            st.info("YOLO result unavailable.")
 
-            annotated_image = image
-
-    except Exception as e:
-        
-        st.error(f"AI inference error: {e}")
-        annotated_image = image
-
-
-    # ========================================================
-    # AI RESULT
-    # ========================================================
-
-    with col2:
-
-        st.markdown("### 🤖 AI Detection")
-
-        st.image(
-            annotated_image,
-            use_container_width=True
-        )
-
-
-    # ========================================================
-    # DETECTION RESULTS
-    # ========================================================
-
-    st.markdown("## 🔬 Detection Results")
-
-    if detections:
-
-        # Remove duplicate classes
-        unique_results = {}
-
-        for item in detections:
-
-            name = item["name"]
-            confidence = item["confidence"]
-
-            if (
-                name not in unique_results
-                or confidence > unique_results[name]
-            ):
-
-                unique_results[name] = confidence
-
-
-        result_columns = st.columns(
-            min(3, len(unique_results))
-        )
-
-        for i, (name, confidence) in enumerate(
-            unique_results.items()
-        ):
-
-            with result_columns[
-                i % len(result_columns)
-            ]:
-
-                st.metric(
-                    name,
-                    f"{confidence * 100:.1f}%"
-                )
-
-
-        st.success(
-            "Disease detection completed successfully."
-        )
-
-        best_conf = max(unique_results.values())
-        if best_conf < 0.50:
-            st.warning(
-                f"Model confidence is {best_conf * 100:.1f}%. "
-                "For a real deployment, verify this image or improve the trained model."
+    with right:
+        st.markdown("### ResNet50 — Classification")
+        if resnet_error:
+            st.error(f"ResNet50 could not run: {resnet_error}")
+        elif resnet_result:
+            st.metric(
+                "Top predicted class",
+                str(resnet_result["top_class"]).replace("_", " ").title(),
             )
-        elif best_conf < 0.80:
-            st.info(
-                f"Model confidence is {best_conf * 100:.1f}%. "
-                "Suitable for prototype demonstration; further validation is recommended."
+            st.metric("Top score (uncalibrated)", f"{resnet_result['top_score']*100:.1f}%")
+            st.dataframe(resnet_result["table"], use_container_width=True, hide_index=True)
+            st.caption(
+                f"Recorded validation accuracy: {resnet_result['val_accuracy']:.2f}% "
+                "(dataset validation result; not field accuracy)."
             )
+        else:
+            st.info("ResNet result unavailable.")
 
-    else:
+    st.warning(
+        "Model scores are not calibrated probabilities. PlantVillage/PlantDoc validation "
+        "does not guarantee performance on real farm images. Confirm disease with a qualified "
+        "agronomist before applying treatment."
+    )
 
-        st.warning(
-            "No disease was detected with the current model."
-        )
-
-        st.caption(
-            "If your trained model does not detect this image, "
-            "try a clearer tomato leaf image."
-        )
-
-
-    # ========================================================
-    # AGROVISION WORKFLOW
-    # ========================================================
-
+    # Workflow / demo target
     st.markdown("## 🚁 AgroVision Workflow")
-
-    workflow = pd.DataFrame(
-        {
-            "Step": [
-                "1",
-                "2",
-                "3"
-            ],
-            "Action": [
-                "DETECT",
-                "LOCATE",
-                "ACT"
-            ],
-            "Description": [
-                "AI identifies affected crop regions",
-                "GPS target zone is created",
-                "Precision spray action is simulated"
-            ]
-        }
-    )
-
-    st.dataframe(
-        workflow,
-        use_container_width=True,
-        hide_index=True
-    )
-
-
-    # ========================================================
-    # GPS TARGET ZONE
-    # ========================================================
+    workflow = pd.DataFrame({
+        "Step": ["1", "2", "3"],
+        "Action": ["DETECT", "LOCATE", "ACT"],
+        "Description": [
+            "YOLO proposes disease regions; ResNet50 predicts an image-level class.",
+            "A demo GPS target zone is displayed (not derived from image geolocation).",
+            "Treatment activation below is a simulation only.",
+        ],
+    })
+    st.dataframe(workflow, use_container_width=True, hide_index=True)
 
     st.markdown("## 📍 GPS Target Zone")
-
-    st.info(
-        "Prototype simulation: GPS coordinates shown below "
-        "represent a target zone. A real drone GPS module "
-        "would provide the actual field coordinates."
-    )
-
-    # --------------------------------------------------------
-    # IMPORTANT:
-    # These are DEMO coordinates only.
-    # They are NOT your current location.
-    # --------------------------------------------------------
-
-    latitude = 17.3850
-    longitude = 78.4867
-
-    gps_data = pd.DataFrame(
-        {
-            "latitude": [latitude],
-            "longitude": [longitude]
-        }
-    )
-
-    st.map(
-        gps_data,
-        latitude="latitude",
-        longitude="longitude",
-        zoom=12
-    )
-
-    # ========================================================
-    # GPS INFORMATION
-    # ========================================================
-
-    st.markdown("### 🎯 Target Zone Information")
-
-    gps_col1, gps_col2, gps_col3 = st.columns(3)
-
-    with gps_col1:
-
-        st.markdown("**Target Zone**")
-
-        st.write("ZONE-01")
-
-    with gps_col2:
-
-        st.markdown("**Latitude**")
-
-        st.write(f"{latitude:.4f}")
-
-    with gps_col3:
-
-        st.markdown("**Longitude**")
-
-        st.write(f"{longitude:.4f}")
-
-
-    # ========================================================
-    # PRECISION SPRAY SIMULATION
-    # ========================================================
+    st.info("Demo coordinates only. They are not the uploaded image's location or a live drone GPS reading.")
+    latitude, longitude = 17.3850, 78.4867
+    st.map(pd.DataFrame({"latitude": [latitude], "longitude": [longitude]}),
+           latitude="latitude", longitude="longitude", zoom=12)
+    g1, g2, g3 = st.columns(3)
+    g1.metric("Target zone", "ZONE-01")
+    g2.metric("Demo latitude", f"{latitude:.4f}")
+    g3.metric("Demo longitude", f"{longitude:.4f}")
 
     st.markdown("## 🚁 Precision Spray Control")
-
-    st.write(
-        "This section demonstrates how AgroVision could "
-        "convert AI detection into a drone treatment action."
-    )
-
-    if st.button(
-        "🚁 Activate Precision Spray",
-        use_container_width=True
-    ):
-
-        st.success(
-            "Precision spray simulation activated for ZONE-01."
-        )
-
-        st.info(
-            f"Target coordinates: "
-            f"{latitude:.4f}, {longitude:.4f}"
-        )
-
+    st.write("Demonstration only — this button does not connect to or control a physical drone.")
+    if st.button("🚁 Run Precision Spray Simulation", use_container_width=True):
+        st.success("Simulation completed for demo ZONE-01.")
+        st.write("✓ Candidate region reviewed")
+        st.write("✓ Demo target zone displayed")
+        st.write("✓ Spray path/action simulated (no hardware command sent)")
         st.progress(100)
 
-        st.write(
-            "✓ Target identified"
-        )
-
-        st.write(
-            "✓ GPS zone locked"
-        )
-
-        st.write(
-            "✓ Spray path calculated"
-        )
-
-        st.write(
-            "✓ Precision spray action simulated"
-        )
-
-
-
-# ============================================================
-# JUDGE / INVESTOR VIEW
-# ============================================================
-
 st.markdown("## 💼 Project Value")
-
 v1, v2, v3 = st.columns(3)
-
 with v1:
-    st.markdown("""
-    <div class="result-box">
-        <h3>🎯 Precision</h3>
-        <p>Focus treatment on AI-identified target zones instead of treating the whole field uniformly.</p>
-    </div>
-    """, unsafe_allow_html=True)
-
+    st.markdown('<div class="result-box"><h3>🎯 Precision</h3><p>Prototype workflow aims to focus treatment on identified target zones.</p></div>', unsafe_allow_html=True)
 with v2:
-    st.markdown("""
-    <div class="result-box">
-        <h3>📈 Scalability</h3>
-        <p>The software pipeline can be connected to drone imagery, GPS and a controlled spraying system.</p>
-    </div>
-    """, unsafe_allow_html=True)
-
+    st.markdown('<div class="result-box"><h3>📈 Scalability</h3><p>Software could later be connected to validated drone imagery, GPS and flight-control systems.</p></div>', unsafe_allow_html=True)
 with v3:
-    st.markdown("""
-    <div class="result-box">
-        <h3>💰 Business Model</h3>
-        <p>Potential models include drone-service deployment, farm treatment contracts and technology licensing.</p>
-    </div>
-    """, unsafe_allow_html=True)
+    st.markdown('<div class="result-box"><h3>💰 Business Model</h3><p>Potential models include drone services, farm treatment contracts and technology licensing.</p></div>', unsafe_allow_html=True)
 
 st.markdown("""
 <div class="info-box">
 <b>Judge-ready explanation:</b><br>
-“This prototype proves the software decision pipeline: the trained YOLO model detects a crop condition,
-the system assigns a target zone, and the treatment action is simulated. The next engineering stage is
-connecting the same pipeline to real drone GPS, flight control and a calibrated spraying mechanism.”
+“AgroVision demonstrates a dual-model software prototype: YOLO proposes localized disease detections,
+ResNet50 provides whole-image classification, and the app shows a simulated target zone and treatment
+workflow. Real GPS, flight control and spraying are not yet connected; those require hardware integration
+and field validation.”
 </div>
 """, unsafe_allow_html=True)
-
-# ============================================================
-# FOOTER
-# ============================================================
-
-
 st.divider()
-
 st.markdown(
-    """
-    <div class="footer">
-        <b>AGROVISION</b> · AI-Powered Precision Crop Protection
-        <br><br>
-        DETECT → LOCATE → ACT
-    </div>
-    """,
-    unsafe_allow_html=True
+    '<div class="footer"><b>AGROVISION</b> · AI-Powered Precision Crop Protection<br><br>DETECT → CLASSIFY → LOCATE → SIMULATE</div>',
+    unsafe_allow_html=True,
 )
